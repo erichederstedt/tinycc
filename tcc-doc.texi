@@ -1012,6 +1012,23 @@ control-flow transfer to C labels:
 
 @item @code{#!} at the start of a line is ignored to allow scripting.
 
+@item Struct values may be assigned, initialized, passed or returned by
+value across different struct types if at least one has no tag and both
+have the same layout and matching member names and types in declaration
+order.  This rule applies recursively to embedded structs, including
+array elements.  A typedef does not give a struct a tag.
+
+@example
+void f(void)
+@{
+    struct point @{ int x, y; @} p = @{ 1, 2 @};
+    struct @{ int x, y; @} q = p;
+@}
+@end example
+
+The types remain distinct for pointer compatibility and @code{_Generic}.
+This extension does not apply to unions.
+
 @item Binary digits can be entered (@code{0b101} instead of
 @code{5}).
 
