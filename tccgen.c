@@ -3635,6 +3635,43 @@ static int is_compatible_unqualified_types(CType *type1, CType *type2)
     return compare_types(type1,type2,1);
 }
 
+/* Structural matching applies only to values, not to type identity. */
+static int is_compatible_value(CType *a, CType *b, int unqualified)
+{
+    Sym *s, *t, *f, *g;
+
+    /* Embedded arrays must have the same bounds, even for flexible members. */
+    while (a->t & b->t & VT_ARRAY) {
+        if (a->ref->c != b->ref->c)
+            return 0;
+        a = pointed_type(a);
+        b = pointed_type(b);
+    }
+    /* compare_types ignores bit-field widths and positions. */
+    if (!unqualified && ((a->t ^ b->t) & VT_STRUCT_MASK))
+        return 0;
+    if ((a->t & VT_BTYPE) != VT_STRUCT || (b->t & VT_BTYPE) != VT_STRUCT)
+        return compare_types(a, b, unqualified);
+    if (!unqualified && ((a->t ^ b->t) & VT_QUAL))
+        return 0;
+    s = a->ref;
+    t = b->ref;
+    if (s == t)
+        return 1;
+    if (IS_UNION(a->t) || IS_UNION(b->t)
+        || ((s->v & ~SYM_STRUCT) < SYM_FIRST_ANOM
+            && (t->v & ~SYM_STRUCT) < SYM_FIRST_ANOM)
+        || s->c < 0 || s->c != t->c || s->r != t->r)
+        return 0;
+    for (f = s->next, g = t->next; f && g; f = f->next, g = g->next) {
+        if ((f->v != g->v && (f->v & g->v & SYM_FIRST_ANOM) == 0)
+            || f->c != g->c
+            || !is_compatible_value(&f->type, &g->type, 0))
+            return 0;
+    }
+    return !f && !g;
+}
+
 static void cast_error(CType *st, CType *dt)
 {
     type_incompatibility_error(st, dt, "cannot convert '%s' to '%s'");
@@ -3743,7 +3780,7 @@ static void verify_assign_cast(CType *dt)
         break;
     case VT_STRUCT:
     case_VT_STRUCT:
-        if (!is_compatible_unqualified_types(dt, st)) {
+        if (!is_compatible_value(dt, st, 1)) {
     error:
             cast_error(st, dt);
         }
@@ -8279,10 +8316,11 @@ static void decl_initializer(init_params *p, CType *type, unsigned long c, int f
             skip('}');
 
     } else if ((flags & DIF_HAVE_ELEM)
-        /* Use i_c_parameter_t, to strip toplevel qualifiers.
-           The source type might have VT_CONSTANT set, which is
-           of course assignable to non-const elements.  */
-            && is_compatible_unqualified_types(type, &vtop->type)) {
+            /* Let assignment diagnose incompatible struct initializers.
+               Within a list, allow brace elision for nested members. */
+            && (((flags & DIF_FIRST) && (type->t & VT_BTYPE) == VT_STRUCT
+                 && (vtop->type.t & VT_BTYPE) == VT_STRUCT)
+                || is_compatible_value(type, &vtop->type, 1))) {
         goto one_elem;
 
     } else if ((type->t & VT_BTYPE) == VT_STRUCT) {
