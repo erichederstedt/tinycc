@@ -1023,11 +1023,41 @@ void f(void)
 @{
     struct point @{ int x, y; @} p = @{ 1, 2 @};
     struct @{ int x, y; @} q = p;
+    struct @{ int x, y; @} *ptr = &p;
+    ptr->x = 3; /* changes p.x, not q.x */
 @}
 @end example
 
-The types remain distinct for pointer compatibility and @code{_Generic}.
-This extension does not apply to unions.
+Matching also applies through corresponding pointer and array levels,
+including pointer members.  A pointer conversion preserves the address,
+so a function can update the caller's pointer through an output parameter:
+
+@example
+typedef struct @{ int x; @} View;
+struct point @{ int x; @};
+
+void select_point(View **out, View *p) @{ *out = p; @}
+
+void f(void)
+@{
+    struct point a, b, *p = &a;
+    select_point(&p, &b); /* p now points to b */
+@}
+@end example
+
+The immediate pointer target may gain qualifiers.  Deeper qualifiers
+must match: @code{struct point **} converts to @code{View *const *},
+but not to @code{const View **}.  Pointer depth and array dimensions
+must correspond, and known array bounds must agree.
+
+Matching pointers may be compared or subtracted under the usual array
+bounds rules.  For matching structs or pointers to them, @code{?:}
+selects the tagged type, or the earlier declaration if both are untagged.
+It combines qualifiers on the immediate pointer targets.
+
+This extension does not apply to unions or function signatures.  The
+types remain distinct for declarations, @code{_Generic} and
+@code{__builtin_types_compatible_p}.
 
 @item Binary digits can be entered (@code{0b101} instead of
 @code{5}).
