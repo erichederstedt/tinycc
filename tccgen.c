@@ -139,7 +139,6 @@ static inline CType *pointed_type(CType *type);
 static int type_qualifiers(CType *type);
 static void parse_btype_qualify(CType *type, int qualifiers);
 static int is_compatible_types(CType *type1, CType *type2);
-static int is_compatible_value(CType *a, CType *b, int unqualified);
 static int parse_btype(CType *type, AttributeDef *ad, int ignore_label);
 static CType *type_decl(CType *type, AttributeDef *ad, int *v, int td);
 static void parse_expr_type(CType *type);
@@ -2851,13 +2850,24 @@ static int is_compatible_func(CType *type1, CType *type2)
     }
 }
 
-/* return true if type1 and type2 are the same.  If unqualified is
-   true, qualifiers on the types are ignored.
- */
-static int compare_types(CType *type1, CType *type2, int unqualified)
+/* Active struct pairs guard against cycles through pointer members. */
+typedef struct StructPair {
+    Sym *a, *b;
+    struct StructPair *prev;
+} StructPair;
+
+static int compare_members(CType *a, CType *b, StructPair *path);
+
+/* A non-null path enables structural matching for conversions only. */
+static int compare_types_rec(CType *type1, CType *type2, int unqualified,
+                             StructPair *path)
 {
     int bt1, t1, t2;
 
+    /* Member types include bit-field widths and positions. */
+    if (path && path->a
+        && ((type1->t ^ type2->t) & (VT_STRUCT_MASK | VT_QUAL)))
+        return 0;
     if (IS_ENUM(type1->t)) {
         if (IS_ENUM(type2->t))
             return type1->ref == type2->ref;
@@ -2882,11 +2892,15 @@ static int compare_types(CType *type1, CType *type2, int unqualified)
     if ((t1 & VT_ARRAY_MASK) && (t2 & VT_ARRAY_MASK)) {
         if ((t1 ^ t2) & ~VT_ARRAY_MASK)
             return 0;
+        /* Embedded arrays must agree even on flexible bounds. */
+        if (path && path->a && type1->ref->c != type2->ref->c)
+            return 0;
         /* Only fixed bounds are stored as element counts. */
         if ((t1 & t2 & VT_ARRAY) && type1->ref->c >= 0 && type2->ref->c >= 0
             && type1->ref->c != type2->ref->c)
             return 0;
-        return compare_types(pointed_type(type1), pointed_type(type2), unqualified);
+        return compare_types_rec(pointed_type(type1), pointed_type(type2),
+                                 unqualified, path);
     }
     if (t1 != t2)
         return 0;
@@ -2896,14 +2910,33 @@ static int compare_types(CType *type1, CType *type2, int unqualified)
     if (bt1 == VT_PTR) {
         type1 = pointed_type(type1);
         type2 = pointed_type(type2);
-        return is_compatible_types(type1, type2);
+        return compare_types_rec(type1, type2, 0, path);
     } else if (bt1 == VT_STRUCT) {
-        return (type1->ref == type2->ref);
+        return type1->ref == type2->ref
+            || (path && compare_members(type1, type2, path));
     } else if (bt1 == VT_FUNC) {
         return is_compatible_func(type1, type2);
     } else {
         return 1;
     }
+}
+
+/* Compare types nominally, optionally ignoring top-level qualifiers. */
+static int compare_types(CType *a, CType *b, int unqualified)
+{
+    return compare_types_rec(a, b, unqualified, NULL);
+}
+
+static int is_compatible_value(CType *a, CType *b)
+{
+    StructPair root = {0};
+    return compare_types_rec(a, b, 1, &root);
+}
+
+/* Tags precede anonymous symbols, which are numbered in declaration order. */
+static CType *preferred_struct(CType *a, CType *b)
+{
+    return a->ref->v < b->ref->v ? a : b;
 }
 
 /* A known constant bound takes precedence over a VLA bound, and both
@@ -2915,12 +2948,14 @@ static int array_bound_rank(CType *type)
     return type->ref->c < 0 ? 0 : 2;
 }
 
-/* Combine bounds along compatible pointer and array types. Each level
-   may get its bound from a different operand. */
+/* Combine compatible pointer targets. Each array bound and the final
+   struct type may come from a different operand. */
 static CType *composite_array_bounds(CType *ret, CType *a, CType *b)
 {
     CType ct, *e;
 
+    if ((a->t & VT_BTYPE) == VT_STRUCT && (b->t & VT_BTYPE) == VT_STRUCT)
+        b = preferred_struct(a, b);
     if (a->ref == b->ref
         || (a->t & VT_BTYPE) != VT_PTR
         || (b->t & VT_BTYPE) != VT_PTR
@@ -2994,10 +3029,8 @@ static int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
             CType *pt2 = pointed_type(type2);
             int pbt1 = pt1->t & VT_BTYPE;
             int pbt2 = pt2->t & VT_BTYPE;
-            int structural = pbt1 == VT_STRUCT && pbt2 == VT_STRUCT
-                && pt1->ref != pt2->ref && is_compatible_value(pt1, pt2, 1);
             int compatible = pbt1 != VT_VOID && pbt2 != VT_VOID
-                && (structural || compare_types(pt1, pt2, 1/*unqualif*/));
+                && is_compatible_value(pt1, pt2);
             if (pbt1 != VT_VOID && pbt2 != VT_VOID && !compatible) {
                 if (op != '?' && op != CMP_OP)
                   ret = 0;
@@ -3013,15 +3046,10 @@ static int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
                 quals = type_qualifiers(pt1) | type_qualifiers(pt2);
                 type = *((pbt1 == VT_VOID) ? type1 : type2);
 
-                if (structural) {
-                    /* Tags precede anonymous symbols, which are numbered
-                       in declaration order. Prefer the lower one either way. */
-                    ct = pt1->ref->v < pt2->ref->v ? *pt1 : *pt2;
-                    pt = &ct;
-                    type.t = VT_PTR;
-                } else if (compatible)
+                if (compatible) {
+                    type.t &= ~VT_ARRAY_MASK;
                     pt = composite_array_bounds(&ct, pt1, pt2);
-                else {
+                } else {
                     ct = *pointed_type(&type);
                     pt = &ct;
                 }
@@ -3036,9 +3064,10 @@ static int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
         if (op == CMP_OP)
           type.t = VT_SIZE_T;
     } else if (bt1 == VT_STRUCT || bt2 == VT_STRUCT) {
-        if (op != '?' || !compare_types(type1, type2, 1))
+        if (op != '?' || !is_compatible_value(type1, type2))
           ret = 0;
-        type = *type1;
+        else
+          type = *preferred_struct(type1, type2);
     } else if (is_float(bt1) || is_float(bt2)) {
         if (bt1 == VT_LDOUBLE || bt2 == VT_LDOUBLE) {
             type.t = VT_LDOUBLE;
@@ -3644,38 +3673,27 @@ static int is_compatible_unqualified_types(CType *type1, CType *type2)
     return compare_types(type1,type2,1);
 }
 
-/* Structural matching applies to conversions, not to type identity. */
-static int is_compatible_value(CType *a, CType *b, int unqualified)
+static int compare_members(CType *a, CType *b, StructPair *path)
 {
-    Sym *s, *t, *f, *g;
+    Sym *s = a->ref, *t = b->ref, *f, *g;
+    StructPair pair, *p;
 
-    /* Embedded arrays must have the same bounds, even for flexible members. */
-    while (a->t & b->t & VT_ARRAY) {
-        if (a->ref->c != b->ref->c)
-            return 0;
-        a = pointed_type(a);
-        b = pointed_type(b);
-    }
-    /* compare_types ignores bit-field widths and positions. */
-    if (!unqualified && ((a->t ^ b->t) & VT_STRUCT_MASK))
-        return 0;
-    if ((a->t & VT_BTYPE) != VT_STRUCT || (b->t & VT_BTYPE) != VT_STRUCT)
-        return compare_types(a, b, unqualified);
-    if (!unqualified && ((a->t ^ b->t) & VT_QUAL))
-        return 0;
-    s = a->ref;
-    t = b->ref;
-    if (s == t)
-        return 1;
     if (IS_UNION(a->t) || IS_UNION(b->t)
         || ((s->v & ~SYM_STRUCT) < SYM_FIRST_ANOM
             && (t->v & ~SYM_STRUCT) < SYM_FIRST_ANOM)
         || s->c < 0 || s->c != t->c || s->r != t->r)
         return 0;
+    /* A recursive pointer can lead back to a pair still being checked. */
+    for (p = path; p; p = p->prev)
+        if (p->a == s && p->b == t)
+            return 1;
+    pair.a = s;
+    pair.b = t;
+    pair.prev = path;
     for (f = s->next, g = t->next; f && g; f = f->next, g = g->next) {
         if ((f->v != g->v && (f->v & g->v & SYM_FIRST_ANOM) == 0)
             || f->c != g->c
-            || !is_compatible_value(&f->type, &g->type, 0))
+            || !compare_types_rec(&f->type, &g->type, 0, &pair))
             return 0;
     }
     return !f && !g;
@@ -3706,7 +3724,7 @@ static int has_const_member(CType *type)
 static void verify_assign_cast(CType *dt)
 {
     CType *st, *type1, *type2;
-    int dbt, sbt, qualwarn, lvl;
+    int dbt, sbt, qualwarn, lvl, compatible;
 
     st = &vtop->type; /* source type */
     dbt = dt->t & VT_BTYPE;
@@ -3750,12 +3768,15 @@ static void verify_assign_cast(CType *dt)
             type1 = pointed_type(type1);
             type2 = pointed_type(type2);
         }
-        if (!is_compatible_unqualified_types(type1, type2)) {
+        /* Check the original pointer and array layers, including qualifiers
+           below the immediate target, before accepting a struct conversion. */
+        if (dbt == VT_STRUCT && sbt == VT_STRUCT)
+            compatible = is_compatible_value(pointed_type(dt), pointed_type(st));
+        else
+            compatible = is_compatible_unqualified_types(type1, type2);
+        if (!compatible) {
             if ((dbt == VT_VOID || sbt == VT_VOID) && lvl == 0) {
                 /* void * can match anything */
-            } else if (lvl == 0 && dbt == VT_STRUCT && sbt == VT_STRUCT
-                       && is_compatible_value(type1, type2, 1)) {
-                /* Direct struct pointers may match structurally. */
             } else if (dbt == sbt
                 && is_integer_btype(sbt & VT_BTYPE)
                 && IS_ENUM(type1->t) + IS_ENUM(type2->t)
@@ -3792,7 +3813,7 @@ static void verify_assign_cast(CType *dt)
         break;
     case VT_STRUCT:
     case_VT_STRUCT:
-        if (!is_compatible_value(dt, st, 1)) {
+        if (!is_compatible_value(dt, st)) {
     error:
             cast_error(st, dt);
         }
@@ -8332,7 +8353,7 @@ static void decl_initializer(init_params *p, CType *type, unsigned long c, int f
                Within a list, allow brace elision for nested members. */
             && (((flags & DIF_FIRST) && (type->t & VT_BTYPE) == VT_STRUCT
                  && (vtop->type.t & VT_BTYPE) == VT_STRUCT)
-                || is_compatible_value(type, &vtop->type, 1))) {
+                || is_compatible_value(type, &vtop->type))) {
         goto one_elem;
 
     } else if ((type->t & VT_BTYPE) == VT_STRUCT) {

@@ -1028,16 +1028,36 @@ void f(void)
 @}
 @end example
 
-The same conversions are allowed for pointers directly to matching
-structs.  The pointer refers to the original object and the usual
-qualifier rules apply.  This extension does not apply to unions or
-pointers to pointers.  The types remain distinct for @code{_Generic}
-and @code{__builtin_types_compatible_p}.
+Matching also applies through corresponding pointer and array levels,
+including pointer members.  A pointer conversion preserves the address,
+so a function can update the caller's pointer through an output parameter:
 
-Pointers directly to matching structs may also be compared, subtracted
-or combined with @code{?:}.  The usual array bounds rules still apply.
-The conditional operator combines the target qualifiers and selects
-the tagged struct type, or the earlier declaration if both are untagged.
+@example
+typedef struct @{ int x; @} View;
+struct point @{ int x; @};
+
+void select_point(View **out, View *p) @{ *out = p; @}
+
+void f(void)
+@{
+    struct point a, b, *p = &a;
+    select_point(&p, &b); /* p now points to b */
+@}
+@end example
+
+The immediate pointer target may gain qualifiers.  Deeper qualifiers
+must match: @code{struct point **} converts to @code{View *const *},
+but not to @code{const View **}.  Pointer depth and array dimensions
+must correspond, and known array bounds must agree.
+
+Matching pointers may be compared or subtracted under the usual array
+bounds rules.  For matching structs or pointers to them, @code{?:}
+selects the tagged type, or the earlier declaration if both are untagged.
+It combines qualifiers on the immediate pointer targets.
+
+This extension does not apply to unions or function signatures.  The
+types remain distinct for declarations, @code{_Generic} and
+@code{__builtin_types_compatible_p}.
 
 @item Binary digits can be entered (@code{0b101} instead of
 @code{5}).
