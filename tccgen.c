@@ -3635,7 +3635,7 @@ static int is_compatible_unqualified_types(CType *type1, CType *type2)
     return compare_types(type1,type2,1);
 }
 
-/* Structural matching applies only to values, not to type identity. */
+/* Structural matching applies to conversions, not to type identity. */
 static int is_compatible_value(CType *a, CType *b, int unqualified)
 {
     Sym *s, *t, *f, *g;
@@ -3744,6 +3744,9 @@ static void verify_assign_cast(CType *dt)
         if (!is_compatible_unqualified_types(type1, type2)) {
             if ((dbt == VT_VOID || sbt == VT_VOID) && lvl == 0) {
                 /* void * can match anything */
+            } else if (lvl == 0 && dbt == VT_STRUCT && sbt == VT_STRUCT
+                       && is_compatible_value(type1, type2, 1)) {
+                /* Direct struct pointers may match structurally. */
             } else if (dbt == sbt
                 && is_integer_btype(sbt & VT_BTYPE)
                 && IS_ENUM(type1->t) + IS_ENUM(type2->t)

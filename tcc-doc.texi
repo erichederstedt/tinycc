@@ -1023,11 +1023,16 @@ void f(void)
 @{
     struct point @{ int x, y; @} p = @{ 1, 2 @};
     struct @{ int x, y; @} q = p;
+    struct @{ int x, y; @} *ptr = &p;
+    ptr->x = 3; /* changes p.x, not q.x */
 @}
 @end example
 
-The types remain distinct for pointer compatibility and @code{_Generic}.
-This extension does not apply to unions.
+The same conversions are allowed for pointers directly to matching
+structs.  The pointer refers to the original object and the usual
+qualifier rules apply.  This extension does not apply to unions or
+pointers to pointers.  The types remain distinct for @code{_Generic}
+and @code{__builtin_types_compatible_p}.
 
 @item Binary digits can be entered (@code{0b101} instead of
 @code{5}).
