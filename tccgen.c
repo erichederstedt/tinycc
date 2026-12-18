@@ -139,6 +139,7 @@ static inline CType *pointed_type(CType *type);
 static int type_qualifiers(CType *type);
 static void parse_btype_qualify(CType *type, int qualifiers);
 static int is_compatible_types(CType *type1, CType *type2);
+static int is_compatible_value(CType *a, CType *b, int unqualified);
 static int parse_btype(CType *type, AttributeDef *ad, int ignore_label);
 static CType *type_decl(CType *type, AttributeDef *ad, int *v, int td);
 static void parse_expr_type(CType *type);
@@ -2993,8 +2994,10 @@ static int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
             CType *pt2 = pointed_type(type2);
             int pbt1 = pt1->t & VT_BTYPE;
             int pbt2 = pt2->t & VT_BTYPE;
+            int structural = pbt1 == VT_STRUCT && pbt2 == VT_STRUCT
+                && pt1->ref != pt2->ref && is_compatible_value(pt1, pt2, 1);
             int compatible = pbt1 != VT_VOID && pbt2 != VT_VOID
-                && compare_types(pt1, pt2, 1/*unqualif*/);
+                && (structural || compare_types(pt1, pt2, 1/*unqualif*/));
             if (pbt1 != VT_VOID && pbt2 != VT_VOID && !compatible) {
                 if (op != '?' && op != CMP_OP)
                   ret = 0;
@@ -3010,7 +3013,13 @@ static int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
                 quals = type_qualifiers(pt1) | type_qualifiers(pt2);
                 type = *((pbt1 == VT_VOID) ? type1 : type2);
 
-                if (compatible)
+                if (structural) {
+                    /* Tags precede anonymous symbols, which are numbered
+                       in declaration order. Prefer the lower one either way. */
+                    ct = pt1->ref->v < pt2->ref->v ? *pt1 : *pt2;
+                    pt = &ct;
+                    type.t = VT_PTR;
+                } else if (compatible)
                     pt = composite_array_bounds(&ct, pt1, pt2);
                 else {
                     ct = *pointed_type(&type);

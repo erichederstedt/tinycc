@@ -1034,6 +1034,11 @@ qualifier rules apply.  This extension does not apply to unions or
 pointers to pointers.  The types remain distinct for @code{_Generic}
 and @code{__builtin_types_compatible_p}.
 
+Pointers directly to matching structs may also be compared, subtracted
+or combined with @code{?:}.  The usual array bounds rules still apply.
+The conditional operator combines the target qualifiers and selects
+the tagged struct type, or the earlier declaration if both are untagged.
+
 @item Binary digits can be entered (@code{0b101} instead of
 @code{5}).
 
